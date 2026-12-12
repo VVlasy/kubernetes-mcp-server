@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"flag"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/containers/kubernetes-mcp-server/pkg/config/configtest"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/suite"
+	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -369,11 +371,15 @@ func (s *HelmSuite) installNoOp(name string) string {
 	return chartPath
 }
 
-func (s *HelmSuite) releaseValues(name string, revision int) map[string]interface{} {
+func (s *HelmSuite) release(name string, revision int) *release.Release {
 	secrets := driver.NewSecrets(kubernetes.NewForConfigOrDie(test.EnvTestRestConfig()).CoreV1().Secrets("default"))
 	rel, err := secrets.Get("sh.helm.release.v1." + name + ".v" + strconv.Itoa(revision))
 	s.Require().NoError(err)
-	return rel.Config
+	return rel
+}
+
+func (s *HelmSuite) releaseValues(name string, revision int) map[string]interface{} {
+	return s.release(name, revision).Config
 }
 
 func (s *HelmSuite) TestHelmUpgrade() {
@@ -412,6 +418,40 @@ func (s *HelmSuite) TestHelmUpgrade() {
 		s.Nilf(err, "call tool failed %v", err)
 		s.Falsef(toolResult.IsError, "call tool failed: %v", toolResult.Content)
 		s.Equal(map[string]interface{}{"only": "this"}, s.releaseValues("release-to-upgrade", 3))
+	})
+}
+
+func (s *HelmSuite) TestHelmUpgradeTakesNewChartDefaults() {
+	s.InitMcpClient()
+	chartDir := s.T().TempDir()
+	writeChart := func(version, image string) {
+		s.Require().NoError(os.WriteFile(filepath.Join(chartDir, "Chart.yaml"),
+			[]byte("apiVersion: v1\nname: defaults\nversion: "+version+"\n"), 0o644))
+		s.Require().NoError(os.WriteFile(filepath.Join(chartDir, "values.yaml"),
+			[]byte("image: "+image+"\n"), 0o644))
+	}
+	writeChart("1.0.0", "app:v1")
+	toolResult, err := s.CallTool("helm_install", map[string]interface{}{
+		"chart":  chartDir,
+		"name":   "release-new-defaults",
+		"values": map[string]interface{}{"mine": "kept"},
+	})
+	s.Require().NoError(err)
+	s.Require().Falsef(toolResult.IsError, "install failed: %v", toolResult.Content)
+
+	writeChart("2.0.0", "app:v2")
+	toolResult, err = s.CallTool("helm_upgrade", map[string]interface{}{
+		"name":  "release-new-defaults",
+		"chart": chartDir,
+	})
+	s.Require().NoError(err)
+	s.Require().Falsef(toolResult.IsError, "upgrade failed: %v", toolResult.Content)
+	rel := s.release("release-new-defaults", 2)
+	s.Run("keeps the user-supplied values", func() {
+		s.Equal(map[string]interface{}{"mine": "kept"}, rel.Config)
+	})
+	s.Run("uses the new chart's defaults, not the old ones", func() {
+		s.Equal("app:v2", rel.Chart.Values["image"])
 	})
 }
 

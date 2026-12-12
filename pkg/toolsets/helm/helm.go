@@ -118,7 +118,7 @@ func initHelm() []api.ServerTool {
 		{Tool: api.Tool{
 			Name: "helm_upgrade",
 			Description: "Upgrade an existing Helm release to a chart version and/or new values in the current or provided namespace. " +
-				"By default the release's current values are kept and the provided values are merged over them (like helm upgrade --reuse-values)",
+				"By default the values the release was given before are kept and the provided values are merged over them, on top of the new chart's defaults (like helm upgrade --reset-then-reuse-values)",
 			InputSchema: &jsonschema.Schema{
 				Type: "object",
 				Properties: map[string]*jsonschema.Schema{
@@ -141,7 +141,7 @@ func initHelm() []api.ServerTool {
 					},
 					"reuse_values": {
 						Type:        "boolean",
-						Description: "Keep the release's current values and merge the provided values over them (Optional, default true). If false, only the chart defaults plus the provided values are used",
+						Description: "Keep the values the release was given before and merge the provided values over them, on top of the new chart's defaults like helm upgrade --reset-then-reuse-values (Optional, default true). If false, only the chart defaults plus the provided values are used",
 					},
 					"namespace": {
 						Type:        "string",

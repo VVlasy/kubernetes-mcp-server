@@ -134,9 +134,12 @@ func (h *Helm) Uninstall(ctx context.Context, name string, namespace string) (st
 }
 
 // Upgrade upgrades an existing release to the given chart. With reuseValues the
-// release's current values are kept and values are merged over them (helm
-// upgrade --reuse-values --set ...); without it values replace them, on top of
-// the chart defaults.
+// release's user-supplied values are kept and values are merged over them, on
+// top of the new chart's defaults (helm upgrade --reset-then-reuse-values
+// --set ...). Plain --reuse-values is deliberately not used: it also keeps the
+// old chart's defaults, which pins e.g. image tags to the previous chart
+// version. Without reuseValues the values replace the user-supplied ones, on
+// top of the chart defaults.
 func (h *Helm) Upgrade(ctx context.Context, name string, chart string, version string, values map[string]interface{}, namespace string, reuseValues bool) (string, error) {
 	if err := validateChartReference(chart, h.config); err != nil {
 		return "", err
@@ -148,7 +151,7 @@ func (h *Helm) Upgrade(ctx context.Context, name string, chart string, version s
 	upgrade := action.NewUpgrade(cfg)
 	upgrade.Namespace = h.kubernetes.NamespaceOrDefault(namespace)
 	upgrade.Version = version
-	upgrade.ReuseValues = reuseValues
+	upgrade.ResetThenReuseValues = reuseValues
 	upgrade.ResetValues = !reuseValues
 	upgrade.Wait = true
 	upgrade.Timeout = 5 * time.Minute

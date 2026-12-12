@@ -459,11 +459,11 @@ In case multi-cluster support is enabled (default) and you have access to multip
   - `name` (`string`) **(required)** - Name of the Helm release to uninstall
   - `namespace` (`string`) - Namespace to uninstall the Helm release from (Optional, current namespace if not provided)
 
-- **helm_upgrade** - Upgrade an existing Helm release to a chart version and/or new values in the current or provided namespace. By default the release's current values are kept and the provided values are merged over them (like helm upgrade --reuse-values)
+- **helm_upgrade** - Upgrade an existing Helm release to a chart version and/or new values in the current or provided namespace. By default the values the release was given before are kept and the provided values are merged over them, on top of the new chart's defaults (like helm upgrade --reset-then-reuse-values)
   - `chart` (`string`) **(required)** - Chart reference to upgrade to (for example: stable/grafana, oci://ghcr.io/nginxinc/charts/nginx-ingress, https://example.com/charts/app-1.2.3.tgz)
   - `name` (`string`) **(required)** - Name of the Helm release to upgrade
   - `namespace` (`string`) - Namespace of the Helm release (Optional, current namespace if not provided)
-  - `reuse_values` (`boolean`) - Keep the release's current values and merge the provided values over them (Optional, default true). If false, only the chart defaults plus the provided values are used
+  - `reuse_values` (`boolean`) - Keep the values the release was given before and merge the provided values over them, on top of the new chart's defaults like helm upgrade --reset-then-reuse-values (Optional, default true). If false, only the chart defaults plus the provided values are used
   - `values` (`object`) - Values to set on the release (Optional). Merged over the current values unless reuse_values is false
   - `version` (`string`) - Chart version to upgrade to, for repository and OCI references (Optional, latest if not provided)
 

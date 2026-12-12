@@ -257,7 +257,7 @@
       "readOnlyHint": false,
       "title": "Helm: Upgrade"
     },
-    "description": "Upgrade an existing Helm release to a chart version and/or new values in the current or provided namespace. By default the release's current values are kept and the provided values are merged over them (like helm upgrade --reuse-values)",
+    "description": "Upgrade an existing Helm release to a chart version and/or new values in the current or provided namespace. By default the values the release was given before are kept and the provided values are merged over them, on top of the new chart's defaults (like helm upgrade --reset-then-reuse-values)",
     "inputSchema": {
       "properties": {
         "chart": {
@@ -273,7 +273,7 @@
           "type": "string"
         },
         "reuse_values": {
-          "description": "Keep the release's current values and merge the provided values over them (Optional, default true). If false, only the chart defaults plus the provided values are used",
+          "description": "Keep the values the release was given before and merge the provided values over them, on top of the new chart's defaults like helm upgrade --reset-then-reuse-values (Optional, default true). If false, only the chart defaults plus the provided values are used",
           "type": "boolean"
         },
         "values": {
