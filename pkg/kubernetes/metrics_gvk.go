@@ -27,16 +27,16 @@ var (
 
 // HasNodeMetrics returns a TargetCompatibilityFilter that checks whether any
 // target cluster has the NodeMetrics GVK registered.
-func HasNodeMetrics(p api.FilteringProvider) func() bool {
-	return func() bool {
-		return p.AnyTargetHasGVKs(context.TODO(), []schema.GroupVersionKind{NodeMetricsGVK})
+func HasNodeMetrics(inspector api.ClusterInspector) api.TargetCompatibilityFilter {
+	return func(ctx context.Context) bool {
+		return api.AnyTargetHasGVK(ctx, inspector, NodeMetricsGVK)
 	}
 }
 
 // HasPodMetrics returns a TargetCompatibilityFilter that checks whether any
 // target cluster has the PodMetrics GVK registered.
-func HasPodMetrics(p api.FilteringProvider) func() bool {
-	return func() bool {
-		return p.AnyTargetHasGVKs(context.TODO(), []schema.GroupVersionKind{PodMetricsGVK})
+func HasPodMetrics(inspector api.ClusterInspector) api.TargetCompatibilityFilter {
+	return func(ctx context.Context) bool {
+		return api.AnyTargetHasGVK(ctx, inspector, PodMetricsGVK)
 	}
 }

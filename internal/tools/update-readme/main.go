@@ -16,20 +16,87 @@ import (
 	_ "github.com/containers/kubernetes-mcp-server/pkg/mcp"
 	"github.com/containers/kubernetes-mcp-server/pkg/toolsets"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-type FilterProvider struct{}
+type documentationInspector struct{}
 
-func (p *FilterProvider) AnyTargetHasGVKs(_ context.Context, _ []schema.GroupVersionKind) bool {
-	return true
+func (i *documentationInspector) Discovery() api.AggregateDiscovery {
+	return i
 }
 
-func (p *FilterProvider) IsTargetCompatibilityToolFiltersEnabled() bool {
-	return false
+func (i *documentationInspector) Unstructured() api.AggregateUnstructured {
+	return i
 }
 
-var _ api.FilteringProvider = (*FilterProvider)(nil)
+func (i *documentationInspector) Resource(resource schema.GroupVersionResource) api.AggregateNamespaceableResourceInterface {
+	return &documentationResource{documentationInspector: i, resource: resource}
+}
+
+type documentationResource struct {
+	*documentationInspector
+	resource schema.GroupVersionResource
+}
+
+func (r *documentationResource) Namespace(_ string) api.AggregateResourceInterface {
+	return r
+}
+
+func (r *documentationResource) Get(ctx context.Context, name string, _ metav1.GetOptions, _ ...string) api.Results[*unstructured.Unstructured] {
+	return api.NewResults(ctx, r, func(context.Context, string) (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewNotFound(r.resource.GroupResource(), name)
+	})
+}
+
+func (r *documentationResource) List(ctx context.Context, _ metav1.ListOptions) api.Results[*unstructured.UnstructuredList] {
+	return api.NewResults(ctx, r, func(context.Context, string) (*unstructured.UnstructuredList, error) {
+		// Report resource presence for tool catalog generation.
+		return &unstructured.UnstructuredList{
+			Items: []unstructured.Unstructured{{}},
+		}, nil
+	})
+}
+
+func (i *documentationInspector) ServerResourcesForGroup(ctx context.Context, _ string) api.Results[[]*metav1.APIResourceList] {
+	return api.NewResults(ctx, i, func(context.Context, string) ([]*metav1.APIResourceList, error) {
+		return []*metav1.APIResourceList{{APIResources: []metav1.APIResource{
+			{Kind: "Project"}, {Kind: "Route"}, {Kind: "NodeMetrics"}, {Kind: "PodMetrics"},
+			{Kind: "VirtualMachine"}, {Kind: "VirtualMachineTemplate"},
+		}}}, nil
+	})
+}
+
+func (i *documentationInspector) ServerResourcesForGroupVersion(ctx context.Context, _ string) api.Results[*metav1.APIResourceList] {
+	return api.NewResults(ctx, i, func(context.Context, string) (*metav1.APIResourceList, error) {
+		return &metav1.APIResourceList{APIResources: []metav1.APIResource{
+			{Kind: "Project"}, {Kind: "Route"}, {Kind: "NodeMetrics"}, {Kind: "PodMetrics"},
+			{Kind: "VirtualMachine"}, {Kind: "VirtualMachineTemplate"},
+		}}, nil
+	})
+}
+
+func (i *documentationInspector) IsMultiTarget() bool { return false }
+
+func (i *documentationInspector) GetTargets(context.Context) ([]string, error) {
+	return []string{""}, nil
+}
+
+func (i *documentationInspector) GetDefaultTarget() string { return "" }
+
+func (i *documentationInspector) GetTargetParameterName() string { return "" }
+
+func (i *documentationInspector) BearerToken(ctx context.Context) api.Results[string] {
+	return api.NewResults(ctx, i, func(ctx context.Context, s string) (string, error) {
+		return "", nil
+	})
+}
+
+var _ api.ClusterInspector = (*documentationInspector)(nil)
+var _ api.AggregateDiscovery = (*documentationInspector)(nil)
+var _ api.TargetProvider = (*documentationInspector)(nil)
 
 type evalTask struct {
 	Kind     string `json:"kind"`
@@ -66,9 +133,9 @@ func main() {
 	toolsetsList := toolsets.Toolsets()
 
 	// Get default enabled toolsets
-	defaultConfig := config.Default()
+	defaultConfig := config.New()
 	defaultToolsetsMap := make(map[string]bool)
-	for _, toolsetName := range defaultConfig.Toolsets {
+	for _, toolsetName := range defaultConfig.Toolsets.Get() {
 		defaultToolsetsMap[toolsetName] = true
 	}
 
@@ -105,7 +172,9 @@ func main() {
 	toolsetTools := strings.Builder{}
 	for _, toolset := range toolsetsList {
 		toolsetTools.WriteString("<details>\n\n<summary>" + toolset.GetName() + "</summary>\n\n")
-		tools := toolset.GetTools(&FilterProvider{})
+		tools := toolset.GetTools(context.Background(), api.ToolsetContext{
+			Inspector: &documentationInspector{},
+		})
 		for _, tool := range tools {
 			fmt.Fprintf(&toolsetTools, "- **%s** - %s\n", tool.Tool.Name, tool.Tool.Description)
 			for _, propName := range slices.Sorted(maps.Keys(tool.Tool.InputSchema.Properties)) {
@@ -114,7 +183,7 @@ func main() {
 				if slices.Contains(tool.Tool.InputSchema.Required, propName) {
 					toolsetTools.WriteString(" **(required)**")
 				}
-				fmt.Fprintf(&toolsetTools, " - %s\n", property.Description)
+				fmt.Fprintf(&toolsetTools, " - %s\n", strings.ReplaceAll(property.Description, "<code>", "&lt;code&gt;"))
 			}
 			toolsetTools.WriteString("\n")
 		}
@@ -130,7 +199,7 @@ func main() {
 	// Available Toolset Prompts
 	toolsetPrompts := strings.Builder{}
 	for _, toolset := range toolsetsList {
-		prompts := toolset.GetPrompts()
+		prompts := toolset.GetPrompts(context.Background(), api.ToolsetContext{Inspector: &documentationInspector{}})
 		if len(prompts) == 0 {
 			continue
 		}
@@ -158,7 +227,7 @@ func main() {
 	// Available Toolset Resources
 	toolsetResources := strings.Builder{}
 	for _, toolset := range toolsetsList {
-		resources := toolset.GetResources()
+		resources := toolset.GetResources(context.Background(), api.ToolsetContext{Inspector: &documentationInspector{}})
 		if len(resources) == 0 {
 			continue
 		}
@@ -180,7 +249,7 @@ func main() {
 	// Available Toolset Resource Templates
 	toolsetResourceTemplates := strings.Builder{}
 	for _, toolset := range toolsetsList {
-		templates := toolset.GetResourceTemplates()
+		templates := toolset.GetResourceTemplates(context.Background(), api.ToolsetContext{Inspector: &documentationInspector{}})
 		if len(templates) == 0 {
 			continue
 		}

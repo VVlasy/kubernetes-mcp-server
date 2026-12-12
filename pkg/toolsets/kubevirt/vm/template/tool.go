@@ -12,7 +12,7 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-func Tools(p api.FilteringProvider) []api.ServerTool {
+func Tools(inspector api.ClusterInspector) []api.ServerTool {
 	return []api.ServerTool{
 		{
 			Tool: api.Tool{
@@ -54,8 +54,8 @@ func Tools(p api.FilteringProvider) []api.ServerTool {
 				ResourceName: &api.RBACResourceName{Argument: "template_name"},
 			}),
 			Handler: createFromTemplate,
-			TargetCompatibilityFilters: []func() bool{
-				kubevirt.HasVirtualMachineTemplate(p),
+			TargetCompatibilityFilters: []api.TargetCompatibilityFilter{
+				kubevirt.HasVirtualMachineTemplate(inspector),
 			},
 		},
 	}
