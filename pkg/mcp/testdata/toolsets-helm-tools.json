@@ -138,16 +138,26 @@
       "readOnlyHint": true,
       "title": "Helm: List"
     },
-    "description": "List all the Helm releases in the current or provided namespace (or in all namespaces if specified)",
+    "description": "List all the Helm releases in the current or provided namespace (or in all namespaces if specified). Use limit and offset to page the releases returned to you. Helm loads release secrets before applying that page, so a secret list that exceeds max_backend_response_bytes can still fail.",
     "inputSchema": {
       "properties": {
         "all_namespaces": {
           "description": "If true, lists all Helm releases in all namespaces ignoring the namespace argument (Optional)",
           "type": "boolean"
         },
+        "limit": {
+          "description": "Maximum number of releases to return. Omit or set to 0 to return every release Helm loaded. A full page tells you the next offset.",
+          "minimum": 0,
+          "type": "integer"
+        },
         "namespace": {
-          "description": "Namespace to list Helm releases from (Optional, all namespaces if not provided)",
+          "description": "Namespace to list Helm releases from (Optional, current namespace if not provided)",
           "type": "string"
+        },
+        "offset": {
+          "description": "Number of releases to skip. Send the next offset from a full page, with the same limit.",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -247,7 +257,7 @@
       "readOnlyHint": false,
       "title": "Helm: Upgrade"
     },
-    "description": "Upgrade an existing Helm release to a chart version and/or new values in the current or provided namespace. By default the release's current values are kept and the provided values are merged over them (like helm upgrade --reuse-values)",
+    "description": "Upgrade an existing Helm release to a chart version and/or new values in the current or provided namespace. By default the values the release was given before are kept and the provided values are merged over them, on top of the new chart's defaults (like helm upgrade --reset-then-reuse-values)",
     "inputSchema": {
       "properties": {
         "chart": {
@@ -263,7 +273,7 @@
           "type": "string"
         },
         "reuse_values": {
-          "description": "Keep the release's current values and merge the provided values over them (Optional, default true). If false, only the chart defaults plus the provided values are used",
+          "description": "Keep the values the release was given before and merge the provided values over them, on top of the new chart's defaults like helm upgrade --reset-then-reuse-values (Optional, default true). If false, only the chart defaults plus the provided values are used",
           "type": "boolean"
         },
         "values": {

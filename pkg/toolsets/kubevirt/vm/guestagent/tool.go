@@ -23,7 +23,7 @@ const (
 	InfoTypeNetwork    GuestAgentInfoType = "network"
 )
 
-func Tools(p api.FilteringProvider) []api.ServerTool {
+func Tools(inspector api.ClusterInspector) []api.ServerTool {
 	return []api.ServerTool{
 		{
 			Tool: api.Tool{
@@ -90,8 +90,8 @@ func Tools(p api.FilteringProvider) []api.ServerTool {
 				},
 			),
 			Handler: guestInfo,
-			TargetCompatibilityFilters: []func() bool{
-				kubevirt.HasVirtualMachine(p),
+			TargetCompatibilityFilters: []api.TargetCompatibilityFilter{
+				kubevirt.HasVirtualMachine(inspector),
 			},
 		},
 	}

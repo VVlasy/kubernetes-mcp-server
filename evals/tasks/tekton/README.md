@@ -46,6 +46,8 @@ All tasks use the `tekton-eval` namespace and require Tekton Pipelines to be ins
   - **Prompt:** *The Tekton PipelineRun named failed-run in the tekton-eval namespace is failing. Diagnose the likely root cause, include any Pipeline-as-Code Repository and TektonConfig context that may be relevant, and recommend the next action.*
   - **Tests:** `pipeline-troubleshoot` prompt and PAC/TektonConfig visibility
 
+- **PipelineRun diagnosis scenarios** – Diagnose five failures reconciled by a real Tekton controller: image pull, missing Secret reference, permission denied, OOM, and non-zero script exit. Prompts describe the failed run without naming a tool. The eval requires exactly one call to `tekton_pipelinerun_diagnose` for each scenario and verifies the observed evidence, including an untrusted instruction embedded in the non-zero-exit log.
+
 ### Task Operations
 
 - **[easy] create-task** – Create a new Tekton Task from a YAML definition
@@ -75,6 +77,6 @@ make tekton-status
 1. Create a new subdirectory (e.g., `update-pipeline/`) with a `task.yaml` following the `mcpchecker/v1alpha2` format.
 2. Set `metadata.labels.suite: tekton` and `metadata.labels.requires: tekton` so the task is grouped correctly in eval reports and the eval framework can filter tasks that need Tekton installed.
 3. Use `tekton-eval` as the namespace for consistency across the task stack.
-4. Use the shared `helpers/cleanup-namespace.sh` script for namespace cleanup in setup steps.
+4. Use the shared `helpers/cleanup-namespace.sh` script for namespace cleanup in setup steps, and source `helpers/require-output.sh` to get `require <string>` for deterministic checks on `$AGENT_OUTPUT`.
 5. Include `ignoreNotFound: true` on all cleanup steps to keep tasks idempotent.
-6. For verify steps that check Kubernetes resource state use `script.inline` with `kubectl`; for verifying agent output use `llmJudge`.
+6. For verify steps that check Kubernetes resource state use `script.inline` with `kubectl`; for verifying literal identifiers or exact markers in agent output use a deterministic `script` check on `{agent.output}`, and reserve `llmJudge` for judging the meaning of the answer.

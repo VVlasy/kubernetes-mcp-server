@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"flag"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -11,10 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"github.com/containers/kubernetes-mcp-server/internal/test"
+	"github.com/containers/kubernetes-mcp-server/pkg/config/configtest"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/suite"
+	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -33,7 +35,7 @@ type HelmSuite struct {
 
 func (s *HelmSuite) SetupTest() {
 	s.BaseMcpSuite.SetupTest()
-	s.Cfg.Toolsets = append(s.Cfg.Toolsets, "helm")
+	s.Cfg.Toolsets.SetForTest(append(s.Cfg.Toolsets.Get(), "helm"))
 	clearHelmReleases(s.T().Context(), kubernetes.NewForConfigOrDie(test.EnvTestRestConfig()))
 
 	// Capture log output to verify denied resource messages
@@ -93,9 +95,9 @@ func (s *HelmSuite) TestHelmInstall() {
 }
 
 func (s *HelmSuite) TestHelmInstallDenied() {
-	s.Require().NoError(toml.Unmarshal([]byte(`
+	configtest.OverlayTOML(s.T(), &s.Cfg, `
 		denied_resources = [ { version = "v1", kind = "Secret" } ]
-	`), s.Cfg), "Expected to parse denied resources config")
+	`)
 	s.InitMcpClient()
 	s.Run("helm_install(chart=helm-chart-secret, denied)", func() {
 		capture := s.StartCapturingLogNotifications()
@@ -210,9 +212,9 @@ func (s *HelmSuite) TestHelmList() {
 }
 
 func (s *HelmSuite) TestHelmListDenied() {
-	s.Require().NoError(toml.Unmarshal([]byte(`
+	configtest.OverlayTOML(s.T(), &s.Cfg, `
 		denied_resources = [ { version = "v1", kind = "Secret" } ]
-	`), s.Cfg), "Expected to parse denied resources config")
+	`)
 	kc := kubernetes.NewForConfigOrDie(test.EnvTestRestConfig())
 	_, err := kc.CoreV1().Secrets("default").Create(s.T().Context(), &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -294,9 +296,9 @@ func (s *HelmSuite) TestHelmUninstall() {
 }
 
 func (s *HelmSuite) TestHelmUninstallDenied() {
-	s.Require().NoError(toml.Unmarshal([]byte(`
+	configtest.OverlayTOML(s.T(), &s.Cfg, `
 		denied_resources = [ { version = "v1", kind = "ConfigMap" } ]
-	`), s.Cfg), "Expected to parse denied resources config")
+	`)
 	kc := kubernetes.NewForConfigOrDie(test.EnvTestRestConfig())
 	_, err := kc.CoreV1().Secrets("default").Create(s.T().Context(), &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -338,8 +340,7 @@ func (s *HelmSuite) TestHelmUninstallDenied() {
 func (s *HelmSuite) TestHelmListForbidden() {
 	s.InitMcpClient()
 	defer restoreAuth(s.T().Context())
-	client := kubernetes.NewForConfigOrDie(test.EnvTestRestConfig())
-	_ = client.RbacV1().ClusterRoles().Delete(s.T().Context(), "allow-all", metav1.DeleteOptions{})
+	revokeAllowAll(s.T())
 
 	s.Run("helm_list (forbidden)", func() {
 		capture := s.StartCapturingLogNotifications()
@@ -370,11 +371,15 @@ func (s *HelmSuite) installNoOp(name string) string {
 	return chartPath
 }
 
-func (s *HelmSuite) releaseValues(name string, revision int) map[string]interface{} {
+func (s *HelmSuite) release(name string, revision int) *release.Release {
 	secrets := driver.NewSecrets(kubernetes.NewForConfigOrDie(test.EnvTestRestConfig()).CoreV1().Secrets("default"))
 	rel, err := secrets.Get("sh.helm.release.v1." + name + ".v" + strconv.Itoa(revision))
 	s.Require().NoError(err)
-	return rel.Config
+	return rel
+}
+
+func (s *HelmSuite) releaseValues(name string, revision int) map[string]interface{} {
+	return s.release(name, revision).Config
 }
 
 func (s *HelmSuite) TestHelmUpgrade() {
@@ -413,6 +418,40 @@ func (s *HelmSuite) TestHelmUpgrade() {
 		s.Nilf(err, "call tool failed %v", err)
 		s.Falsef(toolResult.IsError, "call tool failed: %v", toolResult.Content)
 		s.Equal(map[string]interface{}{"only": "this"}, s.releaseValues("release-to-upgrade", 3))
+	})
+}
+
+func (s *HelmSuite) TestHelmUpgradeTakesNewChartDefaults() {
+	s.InitMcpClient()
+	chartDir := s.T().TempDir()
+	writeChart := func(version, image string) {
+		s.Require().NoError(os.WriteFile(filepath.Join(chartDir, "Chart.yaml"),
+			[]byte("apiVersion: v1\nname: defaults\nversion: "+version+"\n"), 0o644))
+		s.Require().NoError(os.WriteFile(filepath.Join(chartDir, "values.yaml"),
+			[]byte("image: "+image+"\n"), 0o644))
+	}
+	writeChart("1.0.0", "app:v1")
+	toolResult, err := s.CallTool("helm_install", map[string]interface{}{
+		"chart":  chartDir,
+		"name":   "release-new-defaults",
+		"values": map[string]interface{}{"mine": "kept"},
+	})
+	s.Require().NoError(err)
+	s.Require().Falsef(toolResult.IsError, "install failed: %v", toolResult.Content)
+
+	writeChart("2.0.0", "app:v2")
+	toolResult, err = s.CallTool("helm_upgrade", map[string]interface{}{
+		"name":  "release-new-defaults",
+		"chart": chartDir,
+	})
+	s.Require().NoError(err)
+	s.Require().Falsef(toolResult.IsError, "upgrade failed: %v", toolResult.Content)
+	rel := s.release("release-new-defaults", 2)
+	s.Run("keeps the user-supplied values", func() {
+		s.Equal(map[string]interface{}{"mine": "kept"}, rel.Config)
+	})
+	s.Run("uses the new chart's defaults, not the old ones", func() {
+		s.Equal("app:v2", rel.Chart.Values["image"])
 	})
 }
 
@@ -535,6 +574,53 @@ func (s *HelmSuite) TestHelmHistoryMissingRelease() {
 	s.Nilf(err, "call tool should not return error object")
 	s.Truef(toolResult.IsError, "history of a missing release should fail")
 	s.Contains(toolResult.Content[0].(*mcp.TextContent).Text, "release: not found")
+}
+
+func (s *HelmSuite) TestHelmListPagination() {
+	kc := kubernetes.NewForConfigOrDie(test.EnvTestRestConfig())
+	for _, name := range []string{"release-a", "release-b"} {
+		_, err := kc.CoreV1().Secrets("default").Create(s.T().Context(), helmReleaseSecret(name), metav1.CreateOptions{})
+		s.Require().NoError(err)
+	}
+	s.InitMcpClient()
+
+	s.Run("returns the first release and the next offset", func() {
+		toolResult, err := s.CallTool("helm_list", map[string]interface{}{"limit": 1})
+		s.Require().NoError(err)
+		s.Require().False(toolResult.IsError)
+		text := toolResult.Content[0].(*mcp.TextContent).Text
+		s.Contains(text, "offset=1")
+		var decoded []map[string]interface{}
+		s.Require().NoError(yaml.Unmarshal([]byte(text), &decoded))
+		s.Require().Len(decoded, 1)
+		s.Equal("release-a", decoded[0]["name"])
+	})
+	s.Run("returns the second release from that offset", func() {
+		toolResult, err := s.CallTool("helm_list", map[string]interface{}{"limit": 1, "offset": 1})
+		s.Require().NoError(err)
+		s.Require().False(toolResult.IsError)
+		var decoded []map[string]interface{}
+		s.Require().NoError(yaml.Unmarshal([]byte(toolResult.Content[0].(*mcp.TextContent).Text), &decoded))
+		s.Require().Len(decoded, 1)
+		s.Equal("release-b", decoded[0]["name"])
+	})
+	s.Run("rejects a negative limit", func() {
+		toolResult, err := s.CallTool("helm_list", map[string]interface{}{"limit": -1})
+		s.Require().NoError(err)
+		s.True(toolResult.IsError)
+		s.Contains(toolResult.Content[0].(*mcp.TextContent).Text, "limit must be greater than or equal to 0")
+	})
+}
+
+func helmReleaseSecret(name string) *corev1.Secret {
+	payload := base64.StdEncoding.EncodeToString([]byte(`{"name":"` + name + `","info":{"status":"deployed"}}`))
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "sh.helm.release.v1." + name,
+			Labels: map[string]string{"owner": "helm", "name": name},
+		},
+		Data: map[string][]byte{"release": []byte(payload)},
+	}
 }
 
 func clearHelmReleases(ctx context.Context, kc *kubernetes.Clientset) {

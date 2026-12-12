@@ -2,7 +2,7 @@
 
 This server exposes tools that call the [NetObserv](https://github.com/netobserv-network-observability/netobserv-operator) console plugin backend API (flows, metrics, export). The toolset targets OpenShift clusters with the NetObserv operator installed; other Kubernetes distributions work when you set `[toolset_configs.netobserv].url` explicitly.
 
-Namespace and workload discovery use the **core** Kubernetes toolset; Prometheus rules and Alertmanager silences belong in **obs-mcp** / **prometheus-mcp-server**, not here.
+Namespace and workload discovery use the **core** Kubernetes toolset; Prometheus rules and Alertmanager silences belong in the **observability/metrics** toolset, not here.
 
 ## Prerequisites
 
@@ -25,6 +25,30 @@ toolsets = ["core", "netobserv"]
 ```
 
 When `netobserv` is listed in `toolsets`, configuration is loaded from `[toolset_configs.netobserv]` if present. Without `url`, the in-cluster plugin URL defaults to `https://netobserv-plugin.netobserv.svc.cluster.local:9001` on OpenShift and `http://…` on other clusters. On OpenShift, the projected service CA at `/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt` is used when present. For port-forward or custom TLS, set `insecure` or `certificate_authority` in config.
+
+### Cluster compatibility filtering
+
+With `enable_target_compatibility_tool_filters` on (the default), all three
+NetObserv tools are hidden unless at least one target cluster exposes the
+`flows.netobserv.io` `FlowCollector` kind in any served API version.
+
+An explicit, nonblank `[toolset_configs.netobserv].url` bypasses the API-presence
+check, supporting external plugins, port-forwards, and mock backends. It does not
+bypass backend configuration checks: tools may still be omitted when their
+backends are disabled. A blank or whitespace-only URL does not bypass the
+API-presence check; neither do `namespace`, `service`, or `port` overrides.
+Disabling compatibility filtering skips the API-presence check but does not
+change backend configuration checks.
+
+Discovery errors follow the provider's existing fail-open policy: tools remain
+available rather than treating an uncertain result as confirmed absence. Changes
+to the API groups or configuration are handled by the existing
+cluster-state/configuration reload paths.
+
+API presence is an installation signal, not a plugin health check. It should not
+be treated as verification that a FlowCollector instance exists, the plugin is
+reachable, or the caller is authorized. Authentication and plugin authorization
+still apply when tools run.
 
 ### Tools
 
@@ -78,7 +102,14 @@ Recommended settings (also in the example file):
 Grant the release ServiceAccount permission to:
 
 1. Use core Kubernetes tools (for example bind `view` or a custom ClusterRole).
-2. Call the NetObserv plugin API (the plugin enforces Kubernetes RBAC for the token).
+2. Call the NetObserv plugin API (the plugin enforces Kubernetes RBAC for the token). On OpenShift with NetObserv
+   multi-tenancy this means the operator-provided reader ClusterRoles:
+   - `netobserv-loki-reader` — `get` on `network.loki.grafana.com` (resourceName `logs`); required by `netobserv_list_flows` and `netobserv_export_flows`.
+   - `netobserv-metrics-reader` — `create` on `pods.metrics.k8s.io` (Thanos query authorization); required by `netobserv_get_flow_metrics`.
+
+   The tools derive their RBAC metadata from the FlowCollector. LokiStack advertises the bounded Loki reader requirement;
+   other Loki modes omit the declaration because their backend permissions cannot be inferred. If detection fails,
+   the tools fail open with `unbounded` metadata.
 
 ### TLS
 
@@ -96,6 +127,10 @@ Global `tls_min_version` / `tls_cipher_suites` (and `TLS_MIN_VERSION` / `TLS_CIP
 | `port` | `9001` | Plugin port |
 | `insecure` | `true` if service CA file missing | Skip TLS verify (avoid in production) |
 | `certificate_authority` | auto: service CA on OCP | CA file path for HTTPS |
+| `loki_enabled` | autodetected | Manual Loki enablement override when FlowCollector detection is unavailable or needs overriding |
+| `loki_mode` | autodetected | Manual Loki mode override, such as `LokiStack`, `Manual`, or `Monolithic` |
+| `prometheus_enabled` | autodetected | Manual Prometheus enablement override |
+| `prometheus_mode` | autodetected | Manual Prometheus mode override, such as `Auto` or `Manual` |
 
 ## Local development
 

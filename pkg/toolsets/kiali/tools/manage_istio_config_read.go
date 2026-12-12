@@ -72,15 +72,17 @@ func InitManageIstioConfigRead() []api.ServerTool {
 				IdempotentHint:  ptr.To(true),
 				OpenWorldHint:   ptr.To(true),
 			},
-		}, RBAC: api.RBACUnbounded("Kubernetes API access is delegated to Kiali and its permissions cannot be derived from this capability's arguments"), Handler: istioConfigHandlerRead,
+		}, RBAC: IstioConfigReadRBAC(), Handler: istioConfigHandlerRead,
 	})
 	return ret
 }
 
 func istioConfigHandlerRead(params api.ToolHandlerParams) (*api.ToolCallResult, error) {
-	kiali := kialiclient.NewKiali(params, params.RESTConfig())
-	arguments := params.GetArguments()
-	content, err := kiali.ExecuteRequest(params.Context, KialiManageIstioConfigReadEndpoint, remapMeshCluster(arguments))
+	kiali, err := kialiclient.NewKiali(params.Config, params.RESTConfig())
+	if err != nil {
+		return api.NewToolCallResult("", err), nil
+	}
+	content, err := ExecuteManageIstioConfigRead(params.Context, kiali, params.Config, params.GetArguments())
 	if err != nil {
 		return api.NewToolCallResult("", fmt.Errorf("failed to retrieve istio config: %w", err)), nil
 	}

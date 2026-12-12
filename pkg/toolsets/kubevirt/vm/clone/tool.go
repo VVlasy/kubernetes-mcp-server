@@ -12,7 +12,7 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-func Tools(p api.FilteringProvider) []api.ServerTool {
+func Tools(inspector api.ClusterInspector) []api.ServerTool {
 	return []api.ServerTool{
 		{
 			Tool: api.Tool{
@@ -40,8 +40,9 @@ func Tools(p api.FilteringProvider) []api.ServerTool {
 					Title:           "Virtual Machine: Clone",
 					ReadOnlyHint:    ptr.To(false),
 					DestructiveHint: ptr.To(true),
-					IdempotentHint:  ptr.To(true),
-					OpenWorldHint:   ptr.To(false),
+					// Each call creates a new VirtualMachineClone (generateName), so a repeated call is not a no-op.
+					IdempotentHint: ptr.To(false),
+					OpenWorldHint:  ptr.To(false),
 				},
 			},
 			RBAC: api.RBACBounded(api.RBACRequirement{
@@ -50,8 +51,8 @@ func Tools(p api.FilteringProvider) []api.ServerTool {
 				Namespace: &api.RBACNamespace{Argument: "namespace"},
 			}),
 			Handler: cloneVM,
-			TargetCompatibilityFilters: []func() bool{
-				kubevirt.HasVirtualMachine(p),
+			TargetCompatibilityFilters: []api.TargetCompatibilityFilter{
+				kubevirt.HasVirtualMachine(inspector),
 			},
 		},
 	}

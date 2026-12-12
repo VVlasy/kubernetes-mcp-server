@@ -4,18 +4,34 @@ import (
 	"context"
 	"testing"
 
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	"github.com/containers/kubernetes-mcp-server/pkg/api"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/stretchr/testify/suite"
 )
 
 type fakeProvider struct{}
 
-func (f *fakeProvider) AnyTargetHasGVKs(_ context.Context, _ []schema.GroupVersionKind) bool {
-	return true
+func (f *fakeProvider) Discovery() api.AggregateDiscovery       { return f }
+func (f *fakeProvider) Unstructured() api.AggregateUnstructured { return nil }
+func (f *fakeProvider) BearerToken(ctx context.Context) api.Results[string] {
+	return api.NewResults(ctx, f, func(context.Context, string) (string, error) { return "", nil })
+}
+func (f *fakeProvider) ServerResourcesForGroup(ctx context.Context, _ string) api.Results[[]*metav1.APIResourceList] {
+	return api.NewResults(ctx, f, func(context.Context, string) ([]*metav1.APIResourceList, error) {
+		return []*metav1.APIResourceList{{APIResources: []metav1.APIResource{{Kind: "VirtualMachine"}}}}, nil
+	})
 }
 
-func (f *fakeProvider) IsTargetCompatibilityToolFiltersEnabled() bool { return false }
+func (f *fakeProvider) ServerResourcesForGroupVersion(ctx context.Context, _ string) api.Results[*metav1.APIResourceList] {
+	return api.NewResults(ctx, f, func(context.Context, string) (*metav1.APIResourceList, error) {
+		return &metav1.APIResourceList{APIResources: []metav1.APIResource{{Kind: "VirtualMachine"}}}, nil
+	})
+}
+func (f *fakeProvider) IsMultiTarget() bool                          { return false }
+func (f *fakeProvider) GetTargets(context.Context) ([]string, error) { return []string{""}, nil }
+func (f *fakeProvider) GetDefaultTarget() string                     { return "" }
+func (f *fakeProvider) GetTargetParameterName() string               { return "" }
 
 type GuestAgentToolSuite struct {
 	suite.Suite
@@ -30,7 +46,7 @@ func (s *GuestAgentToolSuite) TestToolRegistration() {
 		s.NotNil(tools[0].Tool.InputSchema)
 		s.NotNil(tools[0].Handler)
 		s.Require().Len(tools[0].TargetCompatibilityFilters, 1, "Expected 1 TargetCompatibilityFilter")
-		s.True(tools[0].TargetCompatibilityFilters[0](), "Filter should return true with fakeProvider")
+		s.True(tools[0].TargetCompatibilityFilters[0](s.T().Context()), "Filter should return true with fakeProvider")
 	})
 
 	s.Run("tool has correct properties", func() {

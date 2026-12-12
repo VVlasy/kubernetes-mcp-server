@@ -2,8 +2,10 @@ package helm
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/containers/kubernetes-mcp-server/pkg/helm"
+	"github.com/containers/kubernetes-mcp-server/pkg/kubernetes"
 	"github.com/google/jsonschema-go/jsonschema"
 	"k8s.io/utils/ptr"
 
@@ -47,17 +49,27 @@ func initHelm() []api.ServerTool {
 		}, RBAC: api.RBACUnbounded("Permissions depend on resources contained in the referenced Helm chart"), Handler: helmInstall},
 		{Tool: api.Tool{
 			Name:        "helm_list",
-			Description: "List all the Helm releases in the current or provided namespace (or in all namespaces if specified)",
+			Description: "List all the Helm releases in the current or provided namespace (or in all namespaces if specified). Use limit and offset to page the releases returned to you. Helm loads release secrets before applying that page, so a secret list that exceeds max_backend_response_bytes can still fail.",
 			InputSchema: &jsonschema.Schema{
 				Type: "object",
 				Properties: map[string]*jsonschema.Schema{
 					"namespace": {
 						Type:        "string",
-						Description: "Namespace to list Helm releases from (Optional, all namespaces if not provided)",
+						Description: "Namespace to list Helm releases from (Optional, current namespace if not provided)",
 					},
 					"all_namespaces": {
 						Type:        "boolean",
 						Description: "If true, lists all Helm releases in all namespaces ignoring the namespace argument (Optional)",
+					},
+					"limit": {
+						Type:        "integer",
+						Description: "Maximum number of releases to return. Omit or set to 0 to return every release Helm loaded. A full page tells you the next offset.",
+						Minimum:     ptr.To(float64(0)),
+					},
+					"offset": {
+						Type:        "integer",
+						Description: "Number of releases to skip. Send the next offset from a full page, with the same limit.",
+						Minimum:     ptr.To(float64(0)),
 					},
 				},
 			},
@@ -106,7 +118,7 @@ func initHelm() []api.ServerTool {
 		{Tool: api.Tool{
 			Name: "helm_upgrade",
 			Description: "Upgrade an existing Helm release to a chart version and/or new values in the current or provided namespace. " +
-				"By default the release's current values are kept and the provided values are merged over them (like helm upgrade --reuse-values)",
+				"By default the values the release was given before are kept and the provided values are merged over them, on top of the new chart's defaults (like helm upgrade --reset-then-reuse-values)",
 			InputSchema: &jsonschema.Schema{
 				Type: "object",
 				Properties: map[string]*jsonschema.Schema{
@@ -129,7 +141,7 @@ func initHelm() []api.ServerTool {
 					},
 					"reuse_values": {
 						Type:        "boolean",
-						Description: "Keep the release's current values and merge the provided values over them (Optional, default true). If false, only the chart defaults plus the provided values are used",
+						Description: "Keep the values the release was given before and merge the provided values over them, on top of the new chart's defaults like helm upgrade --reset-then-reuse-values (Optional, default true). If false, only the chart defaults plus the provided values are used",
 					},
 					"namespace": {
 						Type:        "string",
@@ -209,14 +221,35 @@ func initHelm() []api.ServerTool {
 	}
 }
 
-func newHelmClient(params api.ToolHandlerParams) *helm.Helm {
+func helmPage(p *api.Params) (int, int, error) {
+	limit := p.OptionalInt64("limit", 0)
+	offset := p.OptionalInt64("offset", 0)
+	if err := p.Err(); err != nil {
+		return 0, 0, err
+	}
+	if limit < 0 {
+		return 0, 0, fmt.Errorf("limit must be greater than or equal to 0")
+	}
+	if offset < 0 {
+		return 0, 0, fmt.Errorf("offset must be greater than or equal to 0")
+	}
+	if limit > int64(math.MaxInt) || offset > int64(math.MaxInt) {
+		return 0, 0, fmt.Errorf("limit and offset must fit in an integer")
+	}
+	return int(limit), int(offset), nil
+}
+
+func newHelmClient(params api.ToolHandlerParams) (*helm.Helm, error) {
+	if params.Config == nil {
+		return nil, fmt.Errorf("config is required")
+	}
 	var cfg *helm.Config
-	if c, ok := params.GetToolsetConfig("helm"); ok {
+	if c, ok := params.Config.GetToolsetConfig("helm"); ok {
 		if hc, ok := c.(*helm.Config); ok {
 			cfg = hc
 		}
 	}
-	return helm.NewHelm(params, cfg)
+	return helm.NewHelm(params, cfg), nil
 }
 
 func helmInstall(params api.ToolHandlerParams) (*api.ToolCallResult, error) {
@@ -237,7 +270,11 @@ func helmInstall(params api.ToolHandlerParams) (*api.ToolCallResult, error) {
 	if v, ok := params.GetArguments()["namespace"].(string); ok {
 		namespace = v
 	}
-	ret, err := newHelmClient(params).Install(params, chart, values, name, namespace)
+	client, err := newHelmClient(params)
+	if err != nil {
+		return api.NewToolCallResult("", err), nil
+	}
+	ret, err := client.Install(params, chart, values, name, namespace)
 	if err != nil {
 		return api.NewToolCallResult("", fmt.Errorf("failed to install helm chart '%s': %w", chart, err)), nil
 	}
@@ -248,11 +285,19 @@ func helmList(params api.ToolHandlerParams) (*api.ToolCallResult, error) {
 	p := api.WrapParams(params)
 	allNamespaces := p.OptionalBool("all_namespaces", false)
 	namespace := p.OptionalString("namespace", "")
-	if err := p.Err(); err != nil {
-		return api.NewToolCallResult("", fmt.Errorf("failed to list helm releases: %w", err)), nil
+	limit, offset, pageErr := helmPage(p)
+	if pageErr != nil {
+		return api.NewToolCallResult("", fmt.Errorf("failed to list helm releases: %w", pageErr)), nil
 	}
-	ret, err := newHelmClient(params).List(params.Context, namespace, allNamespaces)
+	client, err := newHelmClient(params)
 	if err != nil {
+		return api.NewToolCallResult("", err), nil
+	}
+	ret, err := client.List(params.Context, namespace, allNamespaces, limit, offset)
+	if err != nil {
+		if kubernetes.IsResponseTooLarge(err) {
+			err = fmt.Errorf("%w; retry with a smaller limit", err)
+		}
 		return api.NewToolCallResult("", fmt.Errorf("failed to list helm releases in namespace '%s': %w", namespace, err)), nil
 	}
 	return api.NewToolCallResult(ret, err), nil
@@ -268,7 +313,11 @@ func helmUninstall(params api.ToolHandlerParams) (*api.ToolCallResult, error) {
 	if v, ok := params.GetArguments()["namespace"].(string); ok {
 		namespace = v
 	}
-	ret, err := newHelmClient(params).Uninstall(params.Context, name, namespace)
+	client, err := newHelmClient(params)
+	if err != nil {
+		return api.NewToolCallResult("", err), nil
+	}
+	ret, err := client.Uninstall(params.Context, name, namespace)
 	if err != nil {
 		return api.NewToolCallResult("", fmt.Errorf("failed to uninstall helm chart '%s': %w", name, err)), nil
 	}
@@ -289,7 +338,11 @@ func helmUpgrade(params api.ToolHandlerParams) (*api.ToolCallResult, error) {
 	if v, ok := params.GetArguments()["values"].(map[string]interface{}); ok {
 		values = v
 	}
-	ret, err := newHelmClient(params).Upgrade(params, name, chart, version, values, namespace, reuseValues)
+	client, err := newHelmClient(params)
+	if err != nil {
+		return api.NewToolCallResult("", err), nil
+	}
+	ret, err := client.Upgrade(params, name, chart, version, values, namespace, reuseValues)
 	if err != nil {
 		return api.NewToolCallResult("", fmt.Errorf("failed to upgrade helm release '%s': %w", name, err)), nil
 	}
@@ -307,7 +360,11 @@ func helmRollback(params api.ToolHandlerParams) (*api.ToolCallResult, error) {
 	if revision < 0 {
 		return api.NewToolCallResult("", fmt.Errorf("failed to roll back helm release: revision must not be negative")), nil
 	}
-	ret, err := newHelmClient(params).Rollback(params.Context, name, int(revision), namespace)
+	client, err := newHelmClient(params)
+	if err != nil {
+		return api.NewToolCallResult("", err), nil
+	}
+	ret, err := client.Rollback(params.Context, name, int(revision), namespace)
 	if err != nil {
 		return api.NewToolCallResult("", fmt.Errorf("failed to roll back helm release '%s': %w", name, err)), nil
 	}
@@ -322,7 +379,11 @@ func helmHistory(params api.ToolHandlerParams) (*api.ToolCallResult, error) {
 	if err := p.Err(); err != nil {
 		return api.NewToolCallResult("", fmt.Errorf("failed to get helm release history: %w", err)), nil
 	}
-	ret, err := newHelmClient(params).History(params.Context, name, namespace, int(max))
+	client, err := newHelmClient(params)
+	if err != nil {
+		return api.NewToolCallResult("", err), nil
+	}
+	ret, err := client.History(params.Context, name, namespace, int(max))
 	if err != nil {
 		return api.NewToolCallResult("", fmt.Errorf("failed to get helm release history '%s': %w", name, err)), nil
 	}
